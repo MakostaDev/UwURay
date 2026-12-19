@@ -1,0 +1,93 @@
+name: Publish Prerelease
+
+on:
+  workflow_run:
+    workflows: ["Build and Release"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: prerelease
+
+jobs:
+  prerelease:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event.workflow_run.event) &&
+      github.event.workflow_run.head_sha == github.sha
+    env:
+      TAG: Prerelease-main
+      COMMID: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Show workflow information
+        run: |
+          _NAME="UwURay Prerelease (${COMMID::7})"
+          echo "TAG: $TAG, COMMID: $COMMID, RELEASE_NAME: $_NAME"
+          echo "RELEASE_NAME=$_NAME" >> $GITHUB_ENV
+
+      - name: Download files from Artifacts
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.workflow_run.id }}
+          pattern: Xray-*
+          path: build_assets
+
+      - name: Create ZIP archives
+        shell: bash
+        run: |
+          mkdir -p release_assets
+          ls build_assets | xargs -P $(nproc) -I {} bash -ec '
+            cd build_assets/{}
+            chmod +x xray*
+            touch -mt $(date +%Y01010000) *
+            zip -9vr ../../release_assets/{}.zip .
+          '
+
+      - name: Copy binaries for Linux
+        run: |
+          LIST=('Xray-linux-64' 'Xray-linux-arm64-v8a')
+          for ASSET_NAME in "${LIST[@]}"
+          do
+            cp build_assets/${ASSET_NAME}/xray release_assets/${ASSET_NAME}
+          done
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          for FILE in ./release_assets/*
+          do
+            DGST=$FILE.dgst
+            for METHOD in {"md5","sha1","sha256","sha512"}
+            do
+              openssl dgst -$METHOD $FILE | sed 's/([^)]*)//g' >>$DGST
+            done
+          done
+
+      - name: Upload binaries to draft
+        id: upload
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: ./release_assets/*
+          tag: ${{ env.TAG }}-draft
+          file_glob: true
+          draft: true
+          prerelease: true
+          make_latest: false
+          release_name: ${{ env.RELEASE_NAME }}
+          body: "Latest build of the main branch, commit ${{ env.COMMID }}."
+          target_commit: ${{ env.COMMID }}
+
+      - name: Replace previous prerelease with draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete $TAG -R ${{ github.repository }} --yes || true
+          gh api -X DELETE repos/${{ github.repository }}/git/refs/tags/$TAG || true
+          gh api -X PATCH repos/${{ github.repository }}/releases/${{ steps.upload.outputs.release_id }} -f tag_name=$TAG -F draft=false -f make_latest=false
