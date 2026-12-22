@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -33,7 +34,7 @@ type Sniffer struct {
 	sniffer []protocolSnifferWithMetadata
 }
 
-func NewSniffer(ctx context.Context) *Sniffer {
+func NewSniffer(fakeDNS dns.FakeDNSEngine) *Sniffer {
 	sniffHTTPWithBT := func(c context.Context, b []byte) (SniffResult, error) {
 		h, err := http.SniffHTTP(b, c)
 		if err == nil {
@@ -55,13 +56,10 @@ func NewSniffer(ctx context.Context) *Sniffer {
 			{func(c context.Context, b []byte) (SniffResult, error) { return bittorrent.SniffUDP(b) }, false, net.Network_UDP},
 		},
 	}
-	if sniffer, err := newFakeDNSSniffer(ctx); err == nil {
-		others := ret.sniffer
-		ret.sniffer = append(ret.sniffer, sniffer)
-		fakeDNSThenOthers, err := newFakeDNSThenOthers(ctx, sniffer, others)
-		if err == nil {
-			ret.sniffer = append([]protocolSnifferWithMetadata{fakeDNSThenOthers}, ret.sniffer...)
-		}
+	if fakeDNS != nil {
+		combined := newFakeDNSThenOthers(fakeDNS, ret.sniffer)
+		ret.sniffer = append([]protocolSnifferWithMetadata{combined}, ret.sniffer...)
+		ret.sniffer = append(ret.sniffer, newFakeDNSSniffer(fakeDNS))
 	}
 	return ret
 }
